@@ -51,9 +51,18 @@ async def put_profile(b: ProfileIn, db: AsyncSession = Depends(get_db), _: User 
 async def stats(db: AsyncSession = Depends(get_db), _: User = Depends(require_admin)):
     n = lambda m: db.scalar(select(func.count()).select_from(m))  # noqa: E731
     tokens = await db.scalar(select(func.coalesce(func.sum(UsageLog.units), 0)).where(UsageLog.kind == "chat"))
-    return {"users": await n(User), "documents": await n(Document), "conversations": await n(Conversation),
-            "messages": await n(Message), "tokens_estimated": int(tokens), "provider": settings.provider,
-            "llm_model": settings.llm_model}
+    return {
+        "users": await n(User),
+        "documents": await n(Document),
+        "conversations": await n(Conversation),
+        "messages": await n(Message),
+        "tokens_estimated": int(tokens),
+        "provider": settings.provider,
+        "llm_model": settings.llm_model,
+        "whisper_model": settings.stt_model,
+        "embedding_model": settings.embedding_model,
+        "embedding_fallback_model": settings.embedding_fallback_model,
+    }
 
 
 @router.get("/users")

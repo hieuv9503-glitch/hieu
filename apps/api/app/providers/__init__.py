@@ -1,15 +1,32 @@
 from ..core.config import settings
-from . import mock_provider as m
+from . import groq_provider as g
+from . import nemotron_provider as n
 from . import openai_provider as o
+from . import tts_provider as t
 
 _REG = {
-    "openai": dict(llm=o.OpenAILLM, emb=o.OpenAIEmbedding, stt=o.OpenAISTT, tts=o.OpenAITTS),
-    "mock": dict(llm=m.MockLLM, emb=m.MockEmbedding, stt=m.MockSTT, tts=m.MockTTS),
+    # Mặc định: LLM & STT (Whisper) qua GROQ, Embedding qua Nemotron (với fallback 3.5), TTS qua EdgeTTS / Trình duyệt
+    "groq": dict(
+        llm=g.GroqLLM,
+        emb=n.NemotronEmbedding,
+        stt=g.GroqSTT,
+        tts=t.EdgeTTS,
+    ),
+    # OpenAI provider (tùy chọn khi cần)
+    "openai": dict(
+        llm=o.OpenAILLM,
+        emb=n.NemotronEmbedding,
+        stt=o.OpenAISTT,
+        tts=t.OpenAITTS,
+    ),
 }
 
 
-def _get(kind):
-    return _REG.get(settings.provider, _REG["mock"])[kind]()
+def _get(kind: str):
+    prov = settings.provider.lower()
+    if prov not in _REG:
+        prov = "groq"
+    return _REG[prov][kind]()
 
 
 def get_llm(): return _get("llm")

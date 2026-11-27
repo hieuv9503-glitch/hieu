@@ -11,6 +11,7 @@ Server -> client:
 """
 import asyncio
 import json
+import logging
 import uuid
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
@@ -26,21 +27,32 @@ from ..providers.base import ProviderError
 
 router = APIRouter()
 MAX_AUDIO = 5 * 1024 * 1024
+logger = logging.getLogger(__name__)
 
 
 async def _turn(ws: WebSocket, user_id: uuid.UUID, st: dict, audio: bytes | None, text: str | None):
     tts_task = None
     queue: asyncio.Queue = asyncio.Queue()
+    st["state"] = "thinking"
     try:
         async with SessionLocal() as db:
             profile = await get_active_profile(db)
             if audio is not None:
                 await ws.send_json({"type": "status", "value": "thinking"})
+                logger.info("[WS] Nhận audio %d bytes từ client (mime=%s), bắt đầu STT...", len(audio), st.get("mime"))
                 text = await get_stt().transcribe(audio, st["mime"], st.get("language"))
             text = (text or "").strip()
             if not text:
+                st["state"] = "idle"
+                logger.warning("[WS] STT không có chữ hoặc audio rỗng (%d bytes), gửi thông báo tới client.", len(audio) if audio else 0)
+                await ws.send_json({
+                    "type": "notice",
+                    "message": "Không nghe rõ giọng nói (audio quá nhỏ hoặc chỉ có tiếng ồn). Bạn hãy thử nói to hơn hoặc để gần micro hơn nhé.",
+                })
                 await ws.send_json({"type": "status", "value": "idle"})
                 return
+
+            logger.info("[WS] Người dùng nói: '%s'", text)
             await ws.send_json({"type": "transcript", "text": text})
             await ws.send_json({"type": "status", "value": "thinking"})
 
@@ -63,6 +75,7 @@ async def _turn(ws: WebSocket, user_id: uuid.UUID, st: dict, audio: bytes | None
                     if not clean:
                         continue
                     if not started:
+                        st["state"] = "speaking"
                         await ws.send_json({"type": "status", "value": "speaking"})
                         started = True
                     audio_bytes, mime = await tts.synthesize(clean, voice, speed)
@@ -82,34 +95,52 @@ async def _turn(ws: WebSocket, user_id: uuid.UUID, st: dict, audio: bytes | None
                 queue.put_nowait(sent)
             queue.put_nowait(None)
             await tts_task
+            st["state"] = "idle"
             await ws.send_json({"type": "status", "value": "idle"})
     except asyncio.CancelledError:
+        st["state"] = "idle"
         raise
     except ProviderError as e:
+        st["state"] = "idle"
+        logger.warning("Provider error trong voice turn: %s", e)
         await ws.send_json({"type": "error", "message": str(e)})
+        await ws.send_json({"type": "status", "value": "idle"})
     except WebSocketDisconnect:
-        pass
-    except Exception:  # noqa: BLE001
+        st["state"] = "idle"
+    except Exception as e:  # noqa: BLE001
+        st["state"] = "idle"
+        logger.exception("Lỗi không mong muốn trong voice turn: %s", e)
         try:
-            await ws.send_json({"type": "error", "message": "Đã xảy ra lỗi hệ thống."})
+            await ws.send_json({"type": "error", "message": f"Lỗi hệ thống: {str(e)}"})
+            await ws.send_json({"type": "status", "value": "idle"})
         except Exception:  # noqa: BLE001
             pass
     finally:
+        st["state"] = "idle"
         if tts_task and not tts_task.done():
             tts_task.cancel()
 
 
 @router.websocket("/ws/voice")
 async def voice_ws(ws: WebSocket, token: str = ""):
-    payload = decode_token(token)
-    if not payload:
-        await ws.close(code=4401)
-        return
-    user_id = uuid.UUID(payload["sub"])
+    user_id = None
+    if token:
+        payload = decode_token(token)
+        if payload and "sub" in payload:
+            try:
+                user_id = uuid.UUID(payload["sub"])
+            except Exception:
+                pass
+
     async with SessionLocal() as db:
-        if not await db.get(User, user_id):
-            await ws.close(code=4401)
-            return
+        user = None
+        if user_id:
+            user = await db.get(User, user_id)
+        if not user:
+            from ..core.deps import get_or_create_default_user
+            user = await get_or_create_default_user(db)
+        user_id = user.id
+
     await ws.accept()
     st: dict = {"mime": "audio/webm", "conv": None}
     task: asyncio.Task | None = None
@@ -124,12 +155,24 @@ async def voice_ws(ws: WebSocket, token: str = ""):
                 pass
 
     try:
+        logger.info("[WS] Client kết nối thành công: user_id=%s", user_id)
         while True:
             msg = await ws.receive()
             if msg["type"] == "websocket.disconnect":
+                logger.info("[WS] Client đã ngắt kết nối: user_id=%s", user_id)
                 break
             if msg.get("bytes") is not None:
-                if len(msg["bytes"]) > MAX_AUDIO:
+                audio_len = len(msg["bytes"])
+                logger.info("[WS] Nhận gói âm thanh từ client: %d bytes", audio_len)
+                if audio_len < 500:
+                    logger.warning("[WS] Audio quá nhỏ (%d bytes), bỏ qua", audio_len)
+                    await ws.send_json({
+                        "type": "notice",
+                        "message": "Đoạn thu âm quá ngắn. Bạn vui lòng giữ nói dài hơn một chút.",
+                    })
+                    continue
+                if audio_len > MAX_AUDIO:
+                    logger.warning("[WS] Audio vượt quá giới hạn (%d bytes)", audio_len)
                     await ws.send_json({"type": "error", "message": "Đoạn ghi âm quá dài."})
                     continue
                 rate_limit(f"ws:{user_id}")
@@ -144,12 +187,20 @@ async def voice_ws(ws: WebSocket, token: str = ""):
                     st["voice"], st["speed"] = d.get("voice"), d.get("speed")
                     cid = d.get("conversation_id")
                     st["conv"] = uuid.UUID(cid) if cid else None
+                    logger.info("[WS] Cấu hình phiên: mime=%s, lang=%s, voice=%s, conv=%s",
+                                st["mime"], st["language"], st["voice"], st["conv"])
                 elif t == "interrupt":
-                    await cancel()
-                    await ws.send_json({"type": "status", "value": "idle"})
+                    if st.get("state") == "speaking":
+                        logger.info("[WS] Người dùng ngắt lời AI khi đang phát loa (barge-in)")
+                        await cancel()
+                        st["state"] = "idle"
+                        await ws.send_json({"type": "status", "value": "idle"})
+                    else:
+                        logger.info("[WS] Bỏ qua interrupt vì AI chưa phát loa (state=%s)", st.get("state", "idle"))
                 elif t == "text":
                     rate_limit(f"ws:{user_id}")
                     await cancel()
+                    logger.info("[WS] Nhận văn bản: '%s'", d.get("text", "")[:100])
                     task = asyncio.create_task(_turn(ws, user_id, st, None, d.get("text", "")[:4000]))
     except WebSocketDisconnect:
         pass

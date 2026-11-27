@@ -21,6 +21,10 @@ async def get_active_profile(db: AsyncSession) -> AIProfile:
         p = AIProfile()
         db.add(p)
         await db.commit()
+    elif p.voice in {"nova", "alloy", "echo", "fable", "onyx", "shimmer"} or "-" not in p.voice:
+        # Tự động cập nhật voice OpenAI cũ sang giọng tiếng Việt chuẩn của Edge-TTS
+        p.voice = settings.tts_voice or "vi-VN-HoaiMyNeural"
+        await db.commit()
     return p
 
 
@@ -48,7 +52,7 @@ async def run_chat(db: AsyncSession, user_id: uuid.UUID, conv_id: uuid.UUID, tex
     full, interrupted = "", False
     try:
         async for tok in get_llm().stream(messages, temperature=profile.temperature,
-                                          max_tokens=350 if voice else None):
+                                          max_tokens=2048 if voice else 4096):
             full += tok
             yield {"type": "token", "text": tok}
     except asyncio.CancelledError:

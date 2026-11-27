@@ -94,7 +94,7 @@ class AIProfile(Base):
     system_prompt: Mapped[str] = mapped_column(Text, default="")
     allowed_topics: Mapped[str] = mapped_column(Text, default="")
     blocked_topics: Mapped[str] = mapped_column(Text, default="")
-    voice: Mapped[str] = mapped_column(String(50), default="nova")
+    voice: Mapped[str] = mapped_column(String(50), default="vi-VN-HoaiMyNeural")
     speed: Mapped[float] = mapped_column(Float, default=1.0)
     temperature: Mapped[float] = mapped_column(Float, default=0.4)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)

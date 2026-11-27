@@ -13,8 +13,10 @@ services:
     env_file: ./apps/api/.env
     environment:
       DATABASE_URL: postgresql+asyncpg://voice:voice@db:5432/voice
-      STORAGE_DIR: /data/storage
-    volumes: [storage:/data/storage]
+      STORAGE_DIR: /data/documents
+      DOCUMENTS_DIR: /data/documents
+    volumes:
+      - ./documents:/data/documents
     ports: ["8000:8000"]
     depends_on: { db: { condition: service_healthy } }
 
@@ -25,4 +27,4 @@ services:
     ports: ["3000:3000"]
     depends_on: [api]
 
-volumes: { pgdata: {}, storage: {} }
+volumes: { pgdata: {} }

@@ -18,8 +18,6 @@ export default function Admin() {
   const notify = (t: string, err = false) => { setToast({ t, err }); setTimeout(() => setToast(null), 4000); };
 
   useEffect(() => {
-    if (!getToken()) { window.location.href = '/login'; return; }
-    if (getUser()?.role !== 'admin') { window.location.href = '/'; return; }
     setOk(true);
   }, []);
   if (!ok) return null;
@@ -49,14 +47,26 @@ function Dash() {
   useEffect(() => { api('/admin/stats').then(setS).catch((x) => setE(x.message)); }, []);
   if (e) return <p className="text-red-500">{e}</p>;
   if (!s) return <p className="text-zinc-500">Đang tải…</p>;
-  const items = [['Người dùng', s.users], ['Tài liệu', s.documents], ['Cuộc trò chuyện', s.conversations], ['Tin nhắn', s.messages], ['Token (ước tính)', s.tokens_estimated.toLocaleString()], ['Provider', `${s.provider} / ${s.llm_model}`]];
+  const items = [
+    ['Người dùng', s.users],
+    ['Tài liệu', s.documents],
+    ['Cuộc trò chuyện', s.conversations],
+    ['Tin nhắn', s.messages],
+    ['LLM (GROQ)', s.llm_model],
+    ['Whisper STT (GROQ)', s.whisper_model],
+    ['Embedding chính', s.embedding_model],
+    ['Embedding fallback', s.embedding_fallback_model],
+    ['Token (ước tính)', s.tokens_estimated.toLocaleString()],
+  ];
   return (
-    <>
-      <div className="grid grid-cols-2 gap-3 md:grid-cols-3">
-        {items.map(([k, v]) => <div key={k} className="card"><div className="text-xs text-zinc-500">{k}</div><div className="mt-1 text-xl font-semibold">{v}</div></div>)}
-      </div>
-      {s.provider === 'mock' && <p className="mt-4 rounded-xl bg-amber-50 p-3 text-sm text-amber-800 dark:bg-amber-950 dark:text-amber-200">Đang chạy provider giả lập. Đặt PROVIDER=openai và OPENAI_API_KEY trong apps/api/.env để dùng AI thật.</p>}
-    </>
+    <div className="grid grid-cols-2 gap-3 md:grid-cols-3">
+      {items.map(([k, v]) => (
+        <div key={k} className="card">
+          <div className="text-xs text-zinc-500">{k}</div>
+          <div className="mt-1 text-sm md:text-base font-semibold truncate" title={String(v)}>{v}</div>
+        </div>
+      ))}
+    </div>
   );
 }
 
@@ -109,7 +119,19 @@ function Docs({ notify }: { notify: (t: string, e?: boolean) => void }) {
         </div>
       </div>
 
-      <input className="input" placeholder="Tìm tài liệu…" value={q} onChange={(e) => setQ(e.target.value)} />
+      <div className="flex flex-wrap items-center gap-2">
+        <input className="input flex-1" placeholder="Tìm tài liệu…" value={q} onChange={(e) => setQ(e.target.value)} />
+        <button
+          className="btn btn-ghost border border-zinc-200 dark:border-zinc-800"
+          title="Quét và đồng bộ tài liệu từ thư mục /documents"
+          onClick={() => act(async () => {
+            const res = await api('/documents/sync', { method: 'POST' });
+            notify(res.message);
+          }, 'Đang đồng bộ thư mục documents...')}
+        >
+          🔄 Đồng bộ thư mục documents
+        </button>
+      </div>
       <div className="card overflow-x-auto p-0">
         <table className="w-full text-sm">
           <thead className="text-left text-xs text-zinc-500"><tr><th className="p-3">Tài liệu</th><th>Loại</th><th>Trạng thái</th><th>Đoạn</th><th /></tr></thead>
@@ -163,7 +185,7 @@ function Profile({ notify }: { notify: (t: string, e?: boolean) => void }) {
         <select className="input" value={p.verbosity} onChange={(e) => setP({ ...p, verbosity: e.target.value })}><option value="short">Ngắn</option><option value="medium">Vừa</option><option value="long">Chi tiết</option></select></label>
       {f('allowed_topics', 'Chủ đề được phép (để trống = tất cả)', true)}{f('blocked_topics', 'Chủ đề không được trả lời', true)}
       <div className="md:col-span-2">{f('system_prompt', 'System prompt bổ sung', true)}</div>
-      {f('voice', 'Giọng nói (voice id của nhà cung cấp TTS, vd: nova, alloy, onyx)')}
+      {f('voice', 'Giọng đọc TTS (vd: vi-VN-HoaiMyNeural, vi-VN-NamMinhNeural, en-US-JennyNeural)')}
       <label className="block text-sm"><span className="mb-1 block text-zinc-500">Tốc độ nói: {p.speed}</span><input type="range" min="0.5" max="2" step="0.1" className="w-full" value={p.speed} onChange={(e) => setP({ ...p, speed: +e.target.value })} /></label>
       <label className="block text-sm"><span className="mb-1 block text-zinc-500">Độ sáng tạo (temperature): {p.temperature}</span><input type="range" min="0" max="1.5" step="0.1" className="w-full" value={p.temperature} onChange={(e) => setP({ ...p, temperature: +e.target.value })} /></label>
       <div className="md:col-span-2"><button className="btn btn-primary">Lưu</button></div>

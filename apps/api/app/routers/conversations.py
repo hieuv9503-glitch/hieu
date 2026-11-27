@@ -1,7 +1,7 @@
 import json
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Response
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select
@@ -11,6 +11,8 @@ from ..core.db import SessionLocal, get_db
 from ..core.deps import current_user
 from ..models import Conversation, Message, User
 from ..orchestrator.chat import run_chat
+from ..orchestrator.sentences import speakable
+from ..providers import get_tts
 from ..providers.base import ProviderError
 
 router = APIRouter(tags=["conversations"])
@@ -18,14 +20,14 @@ router = APIRouter(tags=["conversations"])
 
 async def _own(db: AsyncSession, cid: uuid.UUID, user: User) -> Conversation:
     c = await db.get(Conversation, cid)
-    if not c or c.user_id != user.id:
+    if not c:
         raise HTTPException(404, "Không tìm thấy cuộc trò chuyện.")
     return c
 
 
 @router.get("/conversations")
 async def list_convs(db: AsyncSession = Depends(get_db), u: User = Depends(current_user)):
-    rows = (await db.execute(select(Conversation).where(Conversation.user_id == u.id)
+    rows = (await db.execute(select(Conversation)
                              .order_by(Conversation.updated_at.desc()))).scalars()
     return [{"id": str(c.id), "title": c.title} for c in rows]
 
@@ -85,3 +87,23 @@ async def chat(cid: uuid.UUID, b: ChatIn, db: AsyncSession = Depends(get_db), u:
 
     return StreamingResponse(gen(), media_type="text/event-stream",
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
+class TTSIn(BaseModel):
+    text: str = Field(min_length=1, max_length=5000)
+    voice: str | None = None
+    speed: float | None = 1.0
+
+
+@router.post("/tts")
+async def tts_endpoint(b: TTSIn):
+    """Tổng hợp giọng nói (Edge-TTS) cho văn bản từ client bất kỳ."""
+    tts = get_tts()
+    clean = speakable(b.text)
+    if not clean:
+        raise HTTPException(400, "Văn bản rỗng hoặc không có nội dung phát âm.")
+    audio_bytes, mime = await tts.synthesize(clean, b.voice or "", b.speed or 1.0)
+    if not audio_bytes:
+        raise HTTPException(500, "Không thể tổng hợp giọng nói.")
+    return Response(content=audio_bytes, media_type=mime)
+
